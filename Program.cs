@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Azure;
 using Azure.AI.OpenAI;
 using Azure.Identity;
@@ -25,6 +24,7 @@ class Program
         var deploymentName = configuration["AzureOpenAI:DeploymentName"] ?? "gpt-4o";
         var apiKey = configuration["AzureOpenAI:ApiKey"];
         var maxIterations = int.TryParse(configuration["Agent:MaxIterations"], out var max) ? max : 20;
+        var defaultMaxHistoryLines = int.TryParse(configuration["Agent:MaxHistoryLines"], out var maxHistLines) ? maxHistLines : 10000; // Default to 10000 lines
 
         if (string.IsNullOrEmpty(endpoint))
         {
@@ -36,14 +36,18 @@ class Program
         }
 
         // Parse command line arguments
-        bool newSession = false;
+        int maxHistoryLines = defaultMaxHistoryLines;
         var taskArgs = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--new" || args[i] == "-n")
+            if (args[i] == "--max-history-lines" && i + 1 < args.Length)
             {
-                newSession = true;
+                if (int.TryParse(args[i + 1], out var parsedMaxHistoryLines))
+                {
+                    maxHistoryLines = parsedMaxHistoryLines;
+                    i++; // Skip next arg since we consumed it
+                }
             }
             else
             {
@@ -56,44 +60,14 @@ class Program
         if (string.IsNullOrWhiteSpace(task))
         {
             Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("Usage: aisha [--new | -n] <task>");
-            Console.WriteLine("  --new, -n    Start a new session");
+            Console.WriteLine("Usage: aisha [--max-history-lines <number>] <task>");
+            Console.WriteLine("  --max-history-lines <number>    Number of recent console commands to include (default: 10000, 0 = all)");
             Console.ResetColor();
             return 1;
         }
 
         try
         {
-            // Get session directory
-            var sessionDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Aisha", "Sessions");
-            Directory.CreateDirectory(sessionDir);
-            var sessionFile = Path.Combine(sessionDir, "current_session.json");
-
-            // Load or create session
-            var sessionHistory = new List<ChatMessage>();
-            if (!newSession && File.Exists(sessionFile))
-            {
-                try
-                {
-                    var json = await File.ReadAllTextAsync(sessionFile);
-                    var loaded = JsonSerializer.Deserialize<List<SessionMessage>>(json);
-                    if (loaded != null)
-                    {
-                        foreach (var msg in loaded)
-                        {
-                            sessionHistory.Add(new ChatMessage(
-                                msg.Role == "user" ? ChatRole.User : ChatRole.Assistant,
-                                msg.Content
-                            ));
-                        }
-                    }
-                }
-                catch
-                {
-                    // If session file is corrupt, start fresh
-                    sessionHistory.Clear();
-                }
-            }
 
             // Create the Azure OpenAI client
             AzureOpenAIClient openAIClient;
@@ -135,24 +109,36 @@ class Program
             Console.WriteLine("Analyzing your request...");
             Console.WriteLine();
 
-            // Build context from session history
+            // Build context from console transcript
             var contextBuilder = new StringBuilder();
-            if (sessionHistory.Count > 0)
+            var transcript = GetRecentTranscript(maxHistoryLines);
+            if (!string.IsNullOrEmpty(transcript))
             {
-                contextBuilder.AppendLine("Previous conversation:");
-                foreach (var msg in sessionHistory)
-                {
-                    contextBuilder.AppendLine($"{msg.Role.Value}: {msg.Text}");
-                }
+                contextBuilder.AppendLine("Recent terminal transcript (for context):");
+                contextBuilder.AppendLine(transcript);
                 contextBuilder.AppendLine();
-                contextBuilder.AppendLine("Current request:");
             }
+            
+            contextBuilder.AppendLine("Current request:");
             contextBuilder.Append(task);
 
             var fullTask = contextBuilder.ToString();
-
-            // Add user message to history
-            sessionHistory.Add(new ChatMessage(ChatRole.User, task));
+            
+            // Estimate token count (rough approximation: 1 token ≈ 4 characters for English text)
+            var estimatedTokens = fullTask.Length / 4;
+            
+            WriteColored("[Context] ", ConsoleColor.DarkGray);
+            Console.WriteLine($"~{estimatedTokens:N0} tokens (estimated)");
+            Console.WriteLine();
+            
+            // Warn if approaching token limits (model limit is typically 272k for gpt-4o)
+            if (estimatedTokens > 200000)
+            {
+                WriteColored("[Warning] ", ConsoleColor.Yellow);
+                Console.WriteLine($"Context is very large and may exceed model limits!");
+                Console.WriteLine($"Consider using --max-history-lines with a smaller value (current: {maxHistoryLines})");
+                Console.WriteLine();
+            }
 
             // Run the agent loop
             int iterations = 0;
@@ -177,12 +163,6 @@ class Program
                     {
                         Console.WriteLine(tools.TaskResult);
                     }
-
-                    // Add assistant response to history
-                    if (!string.IsNullOrEmpty(tools.TaskResult))
-                    {
-                        sessionHistory.Add(new ChatMessage(ChatRole.Assistant, tools.TaskResult));
-                    }
                 }
                 else if (!string.IsNullOrWhiteSpace(responseText) && !tools.HasExecutedTool)
                 {
@@ -190,9 +170,6 @@ class Program
                     WriteColored("[Aisha] ", ConsoleColor.Cyan);
                     Console.WriteLine(responseText);
                     Console.WriteLine();
-
-                    // Add assistant response to history
-                    sessionHistory.Add(new ChatMessage(ChatRole.Assistant, responseText));
                     taskCompleted = true;
                 }
 
@@ -205,19 +182,6 @@ class Program
                 WriteColored("[Aisha] ", ConsoleColor.Yellow);
                 Console.WriteLine($"Reached maximum iterations ({maxIterations}). Task may not be complete.");
             }
-
-            // Save session history
-            var sessionMessages = sessionHistory.Select(m => new SessionMessage
-            {
-                Role = m.Role.Value,
-                Content = m.Text ?? ""
-            }).ToList();
-
-            var sessionJson = JsonSerializer.Serialize(sessionMessages, new JsonSerializerOptions
-            {
-                WriteIndented = true
-            });
-            await File.WriteAllTextAsync(sessionFile, sessionJson);
 
             return 0;
         }
@@ -255,7 +219,112 @@ class Program
             - When no directory is specified in file operations, use the current working directory
             - Always be careful with destructive operations and warn the user
             - Do NOT search the web or fetch web pages - only use your existing knowledge or PowerShell commands
+            - You will receive recent terminal activity as context - use this to understand what the user has been working on
+            - The terminal history includes all recent commands, not just commands to you
             """;
+    }
+
+    static string? GetRecentTranscript(int maxHistoryLines)
+    {
+        // Get transcript file path from environment variable
+        var transcriptPath = Environment.GetEnvironmentVariable("AISHA_TRANSCRIPT_FILE");
+        
+        if (string.IsNullOrEmpty(transcriptPath))
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine("Error: AISHA_TRANSCRIPT_FILE environment variable is not set.");
+            Console.WriteLine("Make sure your PowerShell profile is configured to start transcripts.");
+            Console.WriteLine("Add this to your profile: Start-Transcript -Path $env:AISHA_TRANSCRIPT_FILE");
+            Console.ResetColor();
+            Environment.Exit(1);
+            return null;
+        }
+
+        if (!File.Exists(transcriptPath))
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"Error: Transcript file not found: {transcriptPath}");
+            Console.WriteLine("Make sure PowerShell transcript is running.");
+            Console.ResetColor();
+            Environment.Exit(1);
+            return null;
+        }
+
+        try
+        {
+            // Read all lines from transcript (using FileShare.ReadWrite to allow reading while PowerShell is writing)
+            var allLines = new List<string>();
+            using (var fileStream = new FileStream(transcriptPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var reader = new StreamReader(fileStream))
+            {
+                string? line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    allLines.Add(line);
+                }
+            }
+
+            // Filter out PowerShell transcript header/footer lines
+            var filteredLines = new List<string>();
+            bool inHeader = false;
+            
+            for (int i = 0; i < allLines.Count; i++)
+            {
+                var line = allLines[i];
+                
+                // Skip transcript markers and their content
+                if (line.StartsWith("**********************"))
+                {
+                    inHeader = !inHeader;
+                    continue;
+                }
+                
+                if (inHeader)
+                {
+                    continue;
+                }
+                
+                filteredLines.Add(line);
+            }
+
+            // Remove trailing empty lines
+            while (filteredLines.Count > 0 && string.IsNullOrWhiteSpace(filteredLines[filteredLines.Count - 1]))
+            {
+                filteredLines.RemoveAt(filteredLines.Count - 1);
+            }
+
+            // Find and remove the last command block (the current aisha invocation)
+            // Work backwards to find the last PS prompt
+            for (int i = filteredLines.Count - 1; i >= 0; i--)
+            {
+                if (filteredLines[i].StartsWith("PS "))
+                {
+                    // Remove from this PS prompt to the end
+                    filteredLines.RemoveRange(i, filteredLines.Count - i);
+                    break;
+                }
+            }
+
+            // Apply line limit if specified (0 or negative means no limit)
+            var lines = maxHistoryLines > 0 
+                ? filteredLines.TakeLast(maxHistoryLines).ToList()
+                : filteredLines;
+
+            if (lines.Count == 0)
+            {
+                return null;
+            }
+
+            return string.Join(Environment.NewLine, lines);
+        }
+        catch (Exception ex)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"Error reading transcript: {ex.Message}");
+            Console.ResetColor();
+            Environment.Exit(1);
+            return null;
+        }
     }
 
     static void WriteColored(string text, ConsoleColor color)
