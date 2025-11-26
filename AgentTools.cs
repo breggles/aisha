@@ -1,12 +1,14 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Aisha;
 
 class AgentTools
 {
     private readonly string _workingDirectory;
+    private readonly string _powershellExecutable;
     
     public bool IsTaskComplete { get; private set; }
     public string? TaskResult { get; private set; }
@@ -15,6 +17,38 @@ class AgentTools
     public AgentTools(string workingDirectory)
     {
         _workingDirectory = workingDirectory;
+        
+        // Prefer pwsh (PowerShell 7+) for better ANSI color support
+        _powershellExecutable = FindPowerShellExecutable();
+    }
+
+    private static string FindPowerShellExecutable()
+    {
+        // Try to find pwsh first (PowerShell 7+)
+        try
+        {
+            var result = Process.Start(new ProcessStartInfo
+            {
+                FileName = "where",
+                Arguments = "pwsh",
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            
+            if (result != null)
+            {
+                result.WaitForExit();
+                if (result.ExitCode == 0)
+                {
+                    return "pwsh";
+                }
+            }
+        }
+        catch { }
+        
+        // Fall back to powershell.exe
+        return "powershell.exe";
     }
 
     public void ResetToolFlags()
@@ -42,7 +76,7 @@ class AgentTools
         {
             var startInfo = new ProcessStartInfo
             {
-                FileName = "powershell.exe",
+                FileName = _powershellExecutable,
                 Arguments = $"-NoProfile -NonInteractive -Command \"{command.Replace("\"", "\\\"")}\"",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -50,6 +84,12 @@ class AgentTools
                 CreateNoWindow = true,
                 WorkingDirectory = _workingDirectory
             };
+
+            // Set environment variables to force colored output
+            startInfo.Environment["FORCE_COLOR"] = "1";
+            startInfo.Environment["CLICOLOR_FORCE"] = "1";
+            startInfo.Environment["TERM"] = "xterm-256color";
+            startInfo.Environment["COLORTERM"] = "truecolor";
 
             using var process = new Process { StartInfo = startInfo };
             var outputBuilder = new StringBuilder();
@@ -59,7 +99,8 @@ class AgentTools
             {
                 if (e.Data != null)
                 {
-                    Console.WriteLine(e.Data);
+                    WriteWithAnsiColors(e.Data);
+                    Console.WriteLine();
                     outputBuilder.AppendLine(e.Data);
                 }
             };
@@ -68,7 +109,15 @@ class AgentTools
             {
                 if (e.Data != null)
                 {
-                    WriteColored(e.Data, ConsoleColor.Red);
+                    // Check if error contains ANSI codes, otherwise use red
+                    if (e.Data.Contains("\x1b["))
+                    {
+                        WriteWithAnsiColors(e.Data);
+                    }
+                    else
+                    {
+                        WriteColored(e.Data, ConsoleColor.Red);
+                    }
                     Console.WriteLine();
                     errorBuilder.AppendLine(e.Data);
                 }
@@ -115,5 +164,77 @@ class AgentTools
         Console.ForegroundColor = color;
         Console.Write(text);
         Console.ForegroundColor = originalColor;
+    }
+
+    private static void WriteWithAnsiColors(string text)
+    {
+        // Pattern to match ANSI escape codes: ESC[...m
+        var ansiPattern = @"\x1b\[([0-9;]+)m";
+        var matches = Regex.Matches(text, ansiPattern);
+        
+        if (matches.Count == 0)
+        {
+            // No ANSI codes, just write normally
+            Console.Write(text);
+            return;
+        }
+
+        int lastIndex = 0;
+        var originalColor = Console.ForegroundColor;
+        
+        foreach (Match match in matches)
+        {
+            // Write text before this ANSI code
+            if (match.Index > lastIndex)
+            {
+                Console.Write(text.Substring(lastIndex, match.Index - lastIndex));
+            }
+            
+            // Parse and apply the ANSI code
+            var codes = match.Groups[1].Value.Split(';');
+            foreach (var code in codes)
+            {
+                if (int.TryParse(code, out int colorCode))
+                {
+                    Console.ForegroundColor = AnsiCodeToConsoleColor(colorCode, Console.ForegroundColor);
+                }
+            }
+            
+            lastIndex = match.Index + match.Length;
+        }
+        
+        // Write remaining text after last ANSI code
+        if (lastIndex < text.Length)
+        {
+            Console.Write(text.Substring(lastIndex));
+        }
+        
+        // Reset to original color
+        Console.ForegroundColor = originalColor;
+    }
+
+    private static ConsoleColor AnsiCodeToConsoleColor(int code, ConsoleColor currentColor)
+    {
+        return code switch
+        {
+            0 => ConsoleColor.Gray,              // Reset
+            30 => ConsoleColor.Black,            // Black
+            31 => ConsoleColor.DarkRed,          // Red
+            32 => ConsoleColor.DarkGreen,        // Green
+            33 => ConsoleColor.DarkYellow,       // Yellow
+            34 => ConsoleColor.DarkBlue,         // Blue
+            35 => ConsoleColor.DarkMagenta,      // Magenta
+            36 => ConsoleColor.DarkCyan,         // Cyan
+            37 => ConsoleColor.Gray,             // White
+            90 => ConsoleColor.DarkGray,         // Bright Black (Gray)
+            91 => ConsoleColor.Red,              // Bright Red
+            92 => ConsoleColor.Green,            // Bright Green
+            93 => ConsoleColor.Yellow,           // Bright Yellow
+            94 => ConsoleColor.Blue,             // Bright Blue
+            95 => ConsoleColor.Magenta,          // Bright Magenta
+            96 => ConsoleColor.Cyan,             // Bright Cyan
+            97 => ConsoleColor.White,            // Bright White
+            _ => currentColor                    // Unknown code, keep current
+        };
     }
 }
