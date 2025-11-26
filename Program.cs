@@ -1,11 +1,8 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Azure;
 using Azure.AI.OpenAI;
 using Azure.Identity;
-using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 
@@ -41,7 +38,7 @@ class Program
         // Parse command line arguments
         bool newSession = false;
         var taskArgs = new List<string>();
-        
+
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--new" || args[i] == "-n")
@@ -55,7 +52,7 @@ class Program
         }
 
         var task = string.Join(" ", taskArgs);
-        
+
         if (string.IsNullOrWhiteSpace(task))
         {
             Console.ForegroundColor = ConsoleColor.Red;
@@ -71,7 +68,7 @@ class Program
             var sessionDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Aisha", "Sessions");
             Directory.CreateDirectory(sessionDir);
             var sessionFile = Path.Combine(sessionDir, "current_session.json");
-            
+
             // Load or create session
             var sessionHistory = new List<ChatMessage>();
             if (!newSession && File.Exists(sessionFile))
@@ -151,7 +148,7 @@ class Program
                 contextBuilder.AppendLine("Current request:");
             }
             contextBuilder.Append(task);
-            
+
             var fullTask = contextBuilder.ToString();
 
             // Add user message to history
@@ -180,7 +177,7 @@ class Program
                     {
                         Console.WriteLine(tools.TaskResult);
                     }
-                    
+
                     // Add assistant response to history
                     if (!string.IsNullOrEmpty(tools.TaskResult))
                     {
@@ -193,7 +190,7 @@ class Program
                     WriteColored("[Aisha] ", ConsoleColor.Cyan);
                     Console.WriteLine(responseText);
                     Console.WriteLine();
-                    
+
                     // Add assistant response to history
                     sessionHistory.Add(new ChatMessage(ChatRole.Assistant, responseText));
                     taskCompleted = true;
@@ -215,10 +212,10 @@ class Program
                 Role = m.Role.Value,
                 Content = m.Text ?? ""
             }).ToList();
-            
-            var sessionJson = JsonSerializer.Serialize(sessionMessages, new JsonSerializerOptions 
-            { 
-                WriteIndented = true 
+
+            var sessionJson = JsonSerializer.Serialize(sessionMessages, new JsonSerializerOptions
+            {
+                WriteIndented = true
             });
             await File.WriteAllTextAsync(sessionFile, sessionJson);
 
@@ -269,5 +266,3 @@ class Program
         Console.ForegroundColor = originalColor;
     }
 }
-
-

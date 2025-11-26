@@ -9,7 +9,7 @@ class AgentTools
 {
     private readonly string _workingDirectory;
     private readonly string _powershellExecutable;
-    
+
     public bool IsTaskComplete { get; private set; }
     public string? TaskResult { get; private set; }
     public bool HasExecutedTool { get; private set; }
@@ -17,7 +17,7 @@ class AgentTools
     public AgentTools(string workingDirectory)
     {
         _workingDirectory = workingDirectory;
-        
+
         // Prefer pwsh (PowerShell 7+) for better ANSI color support
         _powershellExecutable = FindPowerShellExecutable();
     }
@@ -35,7 +35,7 @@ class AgentTools
                 UseShellExecute = false,
                 CreateNoWindow = true
             });
-            
+
             if (result != null)
             {
                 result.WaitForExit();
@@ -46,7 +46,7 @@ class AgentTools
             }
         }
         catch { }
-        
+
         // Fall back to powershell.exe
         return "powershell.exe";
     }
@@ -62,7 +62,7 @@ class AgentTools
         [Description("Brief explanation of what this command does")] string explanation)
     {
         HasExecutedTool = true;
-        
+
         // Display what we're about to do
         WriteColored("[Aisha] ", ConsoleColor.Cyan);
         Console.WriteLine(explanation);
@@ -171,7 +171,7 @@ class AgentTools
         // Pattern to match ANSI escape codes: ESC[...m
         var ansiPattern = @"\x1b\[([0-9;]+)m";
         var matches = Regex.Matches(text, ansiPattern);
-        
+
         if (matches.Count == 0)
         {
             // No ANSI codes, just write normally
@@ -181,7 +181,7 @@ class AgentTools
 
         int lastIndex = 0;
         var originalColor = Console.ForegroundColor;
-        
+
         foreach (Match match in matches)
         {
             // Write text before this ANSI code
@@ -189,7 +189,7 @@ class AgentTools
             {
                 Console.Write(text.Substring(lastIndex, match.Index - lastIndex));
             }
-            
+
             // Parse and apply the ANSI code
             var codes = match.Groups[1].Value.Split(';');
             foreach (var code in codes)
@@ -199,16 +199,16 @@ class AgentTools
                     Console.ForegroundColor = AnsiCodeToConsoleColor(colorCode, Console.ForegroundColor);
                 }
             }
-            
+
             lastIndex = match.Index + match.Length;
         }
-        
+
         // Write remaining text after last ANSI code
         if (lastIndex < text.Length)
         {
             Console.Write(text.Substring(lastIndex));
         }
-        
+
         // Reset to original color
         Console.ForegroundColor = originalColor;
     }
