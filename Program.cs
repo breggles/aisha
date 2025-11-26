@@ -68,7 +68,7 @@ class Program
         try
         {
             // Get session directory
-            var sessionDir = Path.Combine(Path.GetTempPath(), "aisha_sessions");
+            var sessionDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Aisha", "Sessions");
             Directory.CreateDirectory(sessionDir);
             var sessionFile = Path.Combine(sessionDir, "current_session.json");
             
