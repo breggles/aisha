@@ -148,11 +148,29 @@ class Program
             {
                 iterations++;
 
-                // Run the agent
-                var response = await agent.RunAsync(fullTask, thread);
-                var responseText = response.ToString();
+                bool hasDisplayedPrefix = false;
+                bool hasReceivedText = false;
 
-                // Check if the task is complete
+                await foreach (var update in agent.RunStreamingAsync(fullTask, thread))
+                {
+                    if (update.Text != null)
+                    {
+                        if (!hasDisplayedPrefix)
+                        {
+                            WriteColored("[Aisha] ", ConsoleColor.Cyan);
+                            hasDisplayedPrefix = true;
+                        }
+                        Console.Write(update.Text);
+                        hasReceivedText = true;
+                    }
+                }
+
+                if (hasDisplayedPrefix)
+                {
+                    Console.WriteLine();
+                    Console.WriteLine();
+                }
+
                 if (tools.IsTaskComplete)
                 {
                     taskCompleted = true;
@@ -164,16 +182,11 @@ class Program
                         Console.WriteLine(tools.TaskResult);
                     }
                 }
-                else if (!string.IsNullOrWhiteSpace(responseText) && !tools.HasExecutedTool)
+                else if (hasReceivedText && !tools.HasExecutedTool)
                 {
-                    // Agent responded without using a tool - show response and end
-                    WriteColored("[Aisha] ", ConsoleColor.Cyan);
-                    Console.WriteLine(responseText);
-                    Console.WriteLine();
                     taskCompleted = true;
                 }
 
-                // Reset tool execution flag for next iteration
                 tools.ResetToolFlags();
             }
 
