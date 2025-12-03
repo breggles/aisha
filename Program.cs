@@ -37,6 +37,8 @@ class Program
 
         // Parse command line arguments
         int maxHistoryLines = defaultMaxHistoryLines;
+        bool printTranscript = false;
+        bool newTranscript = false;
         var taskArgs = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
@@ -46,8 +48,16 @@ class Program
                 if (int.TryParse(args[i + 1], out var parsedMaxHistoryLines))
                 {
                     maxHistoryLines = parsedMaxHistoryLines;
-                    i++; // Skip next arg since we consumed it
+                    i++;
                 }
+            }
+            else if (args[i] == "--show-transcript")
+            {
+                printTranscript = true;
+            }
+            else if (args[i] == "--new-transcript")
+            {
+                newTranscript = true;
             }
             else
             {
@@ -55,13 +65,31 @@ class Program
             }
         }
 
+        if (printTranscript)
+        {
+            var transcript = GetRecentTranscript(maxHistoryLines);
+            if (!string.IsNullOrEmpty(transcript))
+            {
+                Console.WriteLine(transcript);
+            }
+            return 0;
+        }
+
+        if (newTranscript)
+        {
+            StartNewTranscript();
+            return 0;
+        }
+
         var task = string.Join(" ", taskArgs);
 
         if (string.IsNullOrWhiteSpace(task))
         {
             Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("Usage: aisha [--max-history-lines <number>] <task>");
+            Console.WriteLine("Usage: aisha [--max-history-lines <number>] [--show-transcript] [--new-transcript] <task>");
             Console.WriteLine("  --max-history-lines <number>    Number of recent console commands to include (default: 10000, 0 = all)");
+            Console.WriteLine("  --show-transcript                Print the recent terminal transcript and exit");
+            Console.WriteLine("  --new-transcript                 Start a new transcript, archiving the old one");
             Console.ResetColor();
             return 1;
         }
@@ -101,15 +129,11 @@ class Program
                     AIFunctionFactory.Create(tools.TaskComplete)
                 ]);
 
-            // Create a thread with conversation history
-            var thread = agent.GetNewThread();
-
             Console.WriteLine();
             WriteColored("[Aisha] ", ConsoleColor.Cyan);
             Console.WriteLine("Analyzing your request...");
             Console.WriteLine();
 
-            // Build context from console transcript
             var contextBuilder = new StringBuilder();
             var transcript = GetRecentTranscript(maxHistoryLines);
             if (!string.IsNullOrEmpty(transcript))
@@ -118,19 +142,19 @@ class Program
                 contextBuilder.AppendLine(transcript);
                 contextBuilder.AppendLine();
             }
-            
+
             contextBuilder.AppendLine("Current request:");
             contextBuilder.Append(task);
 
             var fullTask = contextBuilder.ToString();
-            
+
             // Estimate token count (rough approximation: 1 token ≈ 4 characters for English text)
             var estimatedTokens = fullTask.Length / 4;
-            
+
             WriteColored("[Context] ", ConsoleColor.DarkGray);
             Console.WriteLine($"~{estimatedTokens:N0} tokens (estimated)");
             Console.WriteLine();
-            
+
             // Warn if approaching token limits (model limit is typically 272k for gpt-4o)
             if (estimatedTokens > 200000)
             {
@@ -151,7 +175,7 @@ class Program
                 bool hasDisplayedPrefix = false;
                 bool hasReceivedText = false;
 
-                await foreach (var update in agent.RunStreamingAsync(fullTask, thread))
+                await foreach (var update in agent.RunStreamingAsync(fullTask))
                 {
                     if (update.Text != null)
                     {
@@ -241,7 +265,7 @@ class Program
     {
         // Get transcript file path from environment variable
         var transcriptPath = Environment.GetEnvironmentVariable("AISHA_TRANSCRIPT_FILE");
-        
+
         if (string.IsNullOrEmpty(transcriptPath))
         {
             Console.ForegroundColor = ConsoleColor.Red;
@@ -280,23 +304,23 @@ class Program
             // Filter out PowerShell transcript header/footer lines
             var filteredLines = new List<string>();
             bool inHeader = false;
-            
+
             for (int i = 0; i < allLines.Count; i++)
             {
                 var line = allLines[i];
-                
+
                 // Skip transcript markers and their content
                 if (line.StartsWith("**********************"))
                 {
                     inHeader = !inHeader;
                     continue;
                 }
-                
+
                 if (inHeader)
                 {
                     continue;
                 }
-                
+
                 filteredLines.Add(line);
             }
 
@@ -319,7 +343,7 @@ class Program
             }
 
             // Apply line limit if specified (0 or negative means no limit)
-            var lines = maxHistoryLines > 0 
+            var lines = maxHistoryLines > 0
                 ? filteredLines.TakeLast(maxHistoryLines).ToList()
                 : filteredLines;
 
@@ -346,5 +370,51 @@ class Program
         Console.ForegroundColor = color;
         Console.Write(text);
         Console.ForegroundColor = originalColor;
+    }
+
+    static void StartNewTranscript()
+    {
+        var transcriptPath = Environment.GetEnvironmentVariable("AISHA_TRANSCRIPT_FILE");
+
+        if (string.IsNullOrEmpty(transcriptPath))
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine("Error: AISHA_TRANSCRIPT_FILE environment variable is not set.");
+            Console.ResetColor();
+            Environment.Exit(1);
+        }
+
+        if (!File.Exists(transcriptPath))
+        {
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine($"Warning: Transcript file does not exist: {transcriptPath}");
+            Console.WriteLine("No file to archive. A new transcript will be created on next PowerShell session.");
+            Console.ResetColor();
+            return;
+        }
+
+        try
+        {
+            var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            var directory = Path.GetDirectoryName(transcriptPath);
+            var fileName = Path.GetFileNameWithoutExtension(transcriptPath);
+            var extension = Path.GetExtension(transcriptPath);
+            var archivePath = Path.Combine(directory!, $"{fileName}_{timestamp}{extension}");
+
+            File.Copy(transcriptPath, archivePath, overwrite: false);
+
+            File.WriteAllText(transcriptPath, string.Empty);
+
+            WriteColored("[Success] ", ConsoleColor.Green);
+            Console.WriteLine($"Transcript archived to: {archivePath}");
+            Console.WriteLine("New transcript started. PowerShell will continue logging to the same file.");
+        }
+        catch (Exception ex)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"Error starting new transcript: {ex.Message}");
+            Console.ResetColor();
+            Environment.Exit(1);
+        }
     }
 }
