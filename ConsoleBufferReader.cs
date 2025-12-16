@@ -56,6 +56,69 @@ public static class ConsoleBufferReader
         COORD dwReadCoord,
         out uint lpNumberOfCharsRead);
 
+    public static int GetCursorPosition()
+    {
+        var consoleHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+
+        if (consoleHandle == IntPtr.Zero || consoleHandle == new IntPtr(-1))
+        {
+            throw new InvalidOperationException("Failed to get console handle. Not running in a console environment.");
+        }
+
+        if (!GetConsoleScreenBufferInfo(consoleHandle, out var bufferInfo))
+        {
+            throw new InvalidOperationException("Failed to get console screen buffer info.");
+        }
+
+        return bufferInfo.dwCursorPosition.Y;
+    }
+
+    public static ReadOnlyCollection<string> GetBufferLinesSince(int startLine)
+    {
+        var consoleHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+
+        if (consoleHandle == IntPtr.Zero || consoleHandle == new IntPtr(-1))
+        {
+            throw new InvalidOperationException("Failed to get console handle. Not running in a console environment.");
+        }
+
+        if (!GetConsoleScreenBufferInfo(consoleHandle, out var bufferInfo))
+        {
+            throw new InvalidOperationException("Failed to get console screen buffer info.");
+        }
+
+        short bufferWidth = bufferInfo.dwSize.X;
+        short cursorY = bufferInfo.dwCursorPosition.Y;
+        int linesToRead = cursorY - startLine;
+
+        if (linesToRead <= 0)
+        {
+            return new ReadOnlyCollection<string>(Array.Empty<string>());
+        }
+
+        var lines = new string[linesToRead];
+        int lineIndex = 0;
+
+        for (short line = (short)startLine; line < cursorY; line++)
+        {
+            var lineBuffer = new StringBuilder(bufferWidth);
+            var readCoord = new COORD(0, line);
+
+            if (!ReadConsoleOutputCharacter(consoleHandle, lineBuffer, (uint)bufferWidth, readCoord, out uint charsRead))
+            {
+                lines[lineIndex++] = string.Empty;
+
+                continue;
+            }
+
+            var lineText = lineBuffer.ToString(0, (int)charsRead).TrimEnd();
+
+            lines[lineIndex++] = lineText;
+        }
+
+        return lines.AsReadOnly();
+    }
+
     public static ReadOnlyCollection<string> GetBufferLines(int maxLines)
     {
         IntPtr consoleHandle = GetStdHandle(STD_OUTPUT_HANDLE);
