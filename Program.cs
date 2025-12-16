@@ -120,6 +120,8 @@ internal sealed class Program
             return 1;
         }
 
+        ConsoleInputWriter.DisableInput();
+
         try
         {
             AzureOpenAIClient openAIClient;
@@ -223,6 +225,10 @@ internal sealed class Program
             Console.ResetColor();
 
             return 1;
+        }
+        finally
+        {
+            ConsoleInputWriter.EnableInput();
         }
     }
 
