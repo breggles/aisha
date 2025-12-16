@@ -10,6 +10,12 @@ namespace Aisha;
 
 internal sealed class Program
 {
+    private sealed record AzureOpenAIConfig(
+        string Endpoint,
+        string DeploymentName,
+        string? ApiKey,
+        int MaxIterations);
+
     static async Task<int> Main(string[] args)
     {
         int? controllerShellPid = null;
@@ -72,10 +78,73 @@ internal sealed class Program
             return await RunController(controllerShellPid.Value, task, maxHistoryLines);
         }
 
-        return LaunchController(task, maxHistoryLines);
+        return await LaunchControllerAsync(task, maxHistoryLines);
     }
 
-    static int LaunchController(string task, int maxHistoryLines)
+    static async Task<int> LaunchControllerAsync(string task, int maxHistoryLines)
+    {
+        var config = GetConfig();
+
+        if (config is null)
+        {
+            return 1;
+        }
+
+        var chatClient = CreateChatClient(config);
+
+        var fullTask = BuildFullTask(task, maxHistoryLines);
+
+        var tools = new List<AITool>
+        {
+            AIFunctionFactory.Create(() => "executed", "ExecutePowerShell", "Execute a PowerShell command"),
+            AIFunctionFactory.Create(() => "executed", "TaskComplete", "Mark the task as complete")
+        };
+
+        var options = new ChatOptions
+        {
+            Tools = tools,
+            ToolMode = ChatToolMode.Auto
+        };
+
+        var messages = new List<ChatMessage>
+        {
+            new(ChatRole.System, GetSystemPrompt()),
+            new(ChatRole.User, fullTask)
+        };
+
+        var textBuffer = new StringBuilder();
+        bool hasToolCall = false;
+
+        await foreach (var update in chatClient.GetStreamingResponseAsync(messages, options))
+        {
+            if (update.Contents.OfType<FunctionCallContent>().Any())
+            {
+                hasToolCall = true;
+
+                break;
+            }
+
+            if (!string.IsNullOrEmpty(update.Text))
+            {
+                textBuffer.Append(update.Text);
+            }
+        }
+
+        if (hasToolCall)
+        {
+            return SpawnController(task, maxHistoryLines);
+        }
+
+        if (textBuffer.Length > 0)
+        {
+            WriteColored("[Aisha] ", ConsoleColor.Cyan);
+            Console.WriteLine(textBuffer.ToString());
+        }
+
+        return 0;
+    }
+
+    static int SpawnController(string task, int maxHistoryLines)
     {
         var shellPid = ProcessMonitor.GetParentShellPid();
         var exePath = Environment.ProcessPath!;
@@ -98,25 +167,10 @@ internal sealed class Program
 
     static async Task<int> RunController(int shellPid, string task, int maxHistoryLines)
     {
-        var configuration = new ConfigurationBuilder()
-            .SetBasePath(AppContext.BaseDirectory)
-            .AddJsonFile("appsettings.json", optional: true)
-            .AddEnvironmentVariables()
-            .AddUserSecrets<Program>(optional: true)
-            .Build();
+        var config = GetConfig();
 
-        var endpoint = configuration["AzureOpenAI:Endpoint"];
-        var deploymentName = configuration["AzureOpenAI:DeploymentName"] ?? "gpt-4o";
-        var apiKey = configuration["AzureOpenAI:ApiKey"];
-        var maxIterations = int.TryParse(configuration["Agent:MaxIterations"], out var max) ? max : 20;
-
-        if (string.IsNullOrEmpty(endpoint))
+        if (config is null)
         {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("Error: AzureOpenAI:Endpoint is not configured.");
-            Console.WriteLine("Please set it in appsettings.json, environment variables, or user secrets.");
-            Console.ResetColor();
-
             return 1;
         }
 
@@ -124,26 +178,9 @@ internal sealed class Program
 
         try
         {
-            AzureOpenAIClient openAIClient;
-
-            if (!string.IsNullOrEmpty(apiKey))
-            {
-                openAIClient = new AzureOpenAIClient(
-                    new Uri(endpoint),
-                    new AzureKeyCredential(apiKey));
-            }
-            else
-            {
-                openAIClient = new AzureOpenAIClient(
-                    new Uri(endpoint),
-                    new AzureCliCredential());
-            }
+            var chatClient = CreateChatClient(config);
 
             var tools = new AgentTools(shellPid);
-
-            IChatClient chatClient = openAIClient
-                .GetChatClient(deploymentName)
-                .AsIChatClient();
 
             var agent = chatClient.CreateAIAgent(
                 name: "Aisha",
@@ -153,25 +190,12 @@ internal sealed class Program
                     AIFunctionFactory.Create(tools.TaskComplete)
                 ]);
 
-            var contextBuilder = new StringBuilder();
-            var session = GetSession(maxHistoryLines);
-
-            if (!string.IsNullOrEmpty(session))
-            {
-                contextBuilder.AppendLine("Recent terminal session (for context):");
-                contextBuilder.AppendLine(session);
-                contextBuilder.AppendLine();
-            }
-
-            contextBuilder.AppendLine("Current request:");
-            contextBuilder.Append(task);
-
-            var fullTask = contextBuilder.ToString();
+            var fullTask = BuildFullTask(task, maxHistoryLines);
 
             int iterations = 0;
             bool taskCompleted = false;
 
-            while (!taskCompleted && iterations < maxIterations)
+            while (!taskCompleted && iterations < config.MaxIterations)
             {
                 iterations++;
 
@@ -210,10 +234,10 @@ internal sealed class Program
                 tools.ResetToolFlags();
             }
 
-            if (!taskCompleted && iterations >= maxIterations)
+            if (!taskCompleted && iterations >= config.MaxIterations)
             {
                 WriteColored("[Aisha] ", ConsoleColor.Yellow);
-                Console.WriteLine($"Reached maximum iterations ({maxIterations}). Task may not be complete.");
+                Console.WriteLine($"Reached maximum iterations ({config.MaxIterations}). Task may not be complete.");
             }
 
             return 0;
@@ -230,6 +254,73 @@ internal sealed class Program
         {
             ConsoleInputWriter.EnableInput();
         }
+    }
+
+    static AzureOpenAIConfig? GetConfig()
+    {
+        var configuration = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: true)
+            .AddEnvironmentVariables()
+            .AddUserSecrets<Program>(optional: true)
+            .Build();
+
+        var endpoint = configuration["AzureOpenAI:Endpoint"];
+        var deploymentName = configuration["AzureOpenAI:DeploymentName"] ?? "gpt-4o";
+        var apiKey = configuration["AzureOpenAI:ApiKey"];
+        var maxIterations = int.TryParse(configuration["Agent:MaxIterations"], out var max) ? max : 20;
+
+        if (string.IsNullOrEmpty(endpoint))
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine("Error: AzureOpenAI:Endpoint is not configured.");
+            Console.WriteLine("Please set it in appsettings.json, environment variables, or user secrets.");
+            Console.ResetColor();
+
+            return null;
+        }
+
+        return new AzureOpenAIConfig(endpoint, deploymentName, apiKey, maxIterations);
+    }
+
+    static IChatClient CreateChatClient(AzureOpenAIConfig config)
+    {
+        AzureOpenAIClient openAIClient;
+
+        if (!string.IsNullOrEmpty(config.ApiKey))
+        {
+            openAIClient = new AzureOpenAIClient(
+                new Uri(config.Endpoint),
+                new AzureKeyCredential(config.ApiKey));
+        }
+        else
+        {
+            openAIClient = new AzureOpenAIClient(
+                new Uri(config.Endpoint),
+                new AzureCliCredential());
+        }
+
+        return openAIClient
+            .GetChatClient(config.DeploymentName)
+            .AsIChatClient();
+    }
+
+    static string BuildFullTask(string task, int maxHistoryLines)
+    {
+        var contextBuilder = new StringBuilder();
+        var session = GetSession(maxHistoryLines);
+
+        if (!string.IsNullOrEmpty(session))
+        {
+            contextBuilder.AppendLine("Recent terminal session (for context):");
+            contextBuilder.AppendLine(session);
+            contextBuilder.AppendLine();
+        }
+
+        contextBuilder.AppendLine("Current request:");
+        contextBuilder.Append(task);
+
+        return contextBuilder.ToString();
     }
 
     static string GetSystemPrompt()
