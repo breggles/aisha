@@ -139,7 +139,7 @@ internal sealed class Program
         {
             WriteColored("[Aisha] ", ConsoleColor.Cyan);
             Console.WriteLine(textBuffer.ToString());
-        }
+            }
 
         return 0;
     }
@@ -311,7 +311,7 @@ internal sealed class Program
         var session = GetSession(maxHistoryLines);
 
         if (!string.IsNullOrEmpty(session))
-        {
+    {
             contextBuilder.AppendLine("Recent terminal session (for context):");
             contextBuilder.AppendLine(session);
             contextBuilder.AppendLine();

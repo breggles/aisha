@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Aisha;
@@ -101,6 +102,12 @@ internal static class ConsoleInputWriter
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MSG
     {
@@ -123,10 +130,21 @@ internal static class ConsoleInputWriter
     private static LowLevelKeyboardProc? _hookProc;
     private static Thread? _hookThread;
     private static uint _hookThreadId;
+    private static bool _blockingEnabled = false;
+    private static readonly HashSet<string> _terminalProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "WindowsTerminal",
+        "conhost",
+        "pwsh",
+        "powershell",
+        "cmd"
+    };
     private const uint WM_QUIT = 0x0012;
 
     public static void DisableInput()
     {
+        _blockingEnabled = true;
+
         var handle = GetConsoleInputHandle();
 
         if (handle != IntPtr.Zero && handle != new IntPtr(-1))
@@ -143,6 +161,14 @@ internal static class ConsoleInputWriter
 
     public static void EnableInput()
     {
+        _blockingEnabled = false;
+
+        if (_hookId != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(_hookId);
+            _hookId = IntPtr.Zero;
+        }
+
         if (_hookThreadId != 0)
         {
             PostThreadMessage(_hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
@@ -186,17 +212,48 @@ internal static class ConsoleInputWriter
 
     private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0)
+        if (nCode >= 0 && _blockingEnabled)
         {
-            var msgType = wParam.ToInt32();
+            var foregroundWindow = GetForegroundWindow();
 
-            if (msgType == WM_KEYDOWN || msgType == WM_KEYUP || msgType == WM_SYSKEYDOWN || msgType == WM_SYSKEYUP)
+            if (IsTerminalWindow(foregroundWindow))
             {
-                return new IntPtr(1);
+                var msgType = wParam.ToInt32();
+
+                if (msgType == WM_KEYDOWN || msgType == WM_KEYUP || msgType == WM_SYSKEYDOWN || msgType == WM_SYSKEYUP)
+                {
+                    return new IntPtr(1);
+                }
             }
         }
 
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
+    }
+
+    private static bool IsTerminalWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        GetWindowThreadProcessId(hwnd, out var processId);
+
+        if (processId == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+
+            return _terminalProcessNames.Contains(process.ProcessName);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static IntPtr GetConsoleInputHandle()
